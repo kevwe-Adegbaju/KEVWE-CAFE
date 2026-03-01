@@ -1,0 +1,376 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="X-UA-Compatible" content="ie=edge">
+    <meta name="Description" content="Find coffee shops near you in Manchester">
+    <title>Kevwe Cafe - Coffee Finder Manchester</title>
+    <link rel="stylesheet" href="/css/interface.css">
+    <link rel='icon' href='favicon.ico' type='image/x-icon'/>
+    <!-- Leaflet map library -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <style>
+      #coffee-finder-section { margin-top: 20px; }
+
+      #locate-btn {
+        background-color: #3399cc;
+        color: #fff;
+        border: none;
+        padding: 10px 22px;
+        font-size: 15px;
+        border-radius: 4px;
+        cursor: pointer;
+        margin-bottom: 14px;
+      }
+      #locate-btn:hover { background-color: #267aab; }
+      #locate-btn:disabled { background-color: #999; cursor: not-allowed; }
+
+      #status-msg {
+        font-size: 14px;
+        color: #555;
+        margin-bottom: 10px;
+        min-height: 20px;
+      }
+
+      #map {
+        width: 100%;
+        height: 420px;
+        border: 2px solid #3399cc;
+        border-radius: 4px;
+        margin-bottom: 20px;
+      }
+
+      #results-list {
+        list-style: none;
+        padding: 0;
+        margin: 0;
+      }
+      #results-list li {
+        border-bottom: 1px solid #d6d6d6;
+        padding: 10px 6px;
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+      }
+      #results-list li:last-child { border-bottom: none; }
+
+      .result-icon {
+        font-size: 22px;
+        flex-shrink: 0;
+        line-height: 1;
+      }
+      .result-info { flex: 1; }
+      .result-name {
+        font-weight: bold;
+        color: #333;
+        font-size: 15px;
+      }
+      .result-distance {
+        font-size: 12px;
+        color: #3399cc;
+        margin-left: 8px;
+      }
+      .result-address {
+        font-size: 13px;
+        color: #666;
+        margin-top: 2px;
+      }
+      .result-open {
+        font-size: 12px;
+        margin-top: 2px;
+      }
+      .open-yes  { color: #2a9d2a; }
+      .open-no   { color: #cc3333; }
+
+      #no-results {
+        color: #888;
+        font-style: italic;
+        display: none;
+      }
+
+      .radius-row {
+        margin-bottom: 12px;
+        font-size: 14px;
+        color: #333;
+      }
+      .radius-row label { margin-right: 6px; }
+      .radius-row select {
+        padding: 4px 8px;
+        border: 1px solid #ccc;
+        border-radius: 4px;
+        font-size: 14px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="page">
+      <h1>KEVWE CAFE</h1>
+      <nav id="navigation">
+        <a href="default.html">HOME</a>
+        <a href="opening.html">OPENING</a>
+        <a href="menu.html">MENU</a>
+        <a href="recipes.html">RECIPES</a>
+        <a href="contact.html">CONTACT</a>
+        COFFEE FINDER
+      </nav>
+
+      <div id="coffee-finder-section">
+        <h1>Coffee Finder - Manchester</h1>
+        <h2>Find coffee shops near you</h2>
+        <p>Click the button below to find cafes and coffee shops close to your current location in Manchester. Results are powered by OpenStreetMap.</p>
+
+        <div class="radius-row">
+          <label for="radius-select">Search radius:</label>
+          <select id="radius-select">
+            <option value="500">500 m</option>
+            <option value="1000" selected>1 km</option>
+            <option value="1500">1.5 km</option>
+            <option value="2000">2 km</option>
+          </select>
+        </div>
+
+        <button id="locate-btn">Find Coffee Near Me</button>
+        <div id="status-msg">Press the button to search for nearby coffee shops.</div>
+
+        <div id="map"></div>
+
+        <h2>Nearby Coffee Shops</h2>
+        <p id="no-results">No coffee shops found in this area. Try increasing the search radius.</p>
+        <ul id="results-list"></ul>
+      </div>
+    </div>
+
+    <script src="/js/jQuery.js"></script>
+    <script>
+      // Manchester city centre as fallback
+      var MANCHESTER_LAT = 53.4808;
+      var MANCHESTER_LNG = -2.2426;
+
+      var map = L.map('map').setView([MANCHESTER_LAT, MANCHESTER_LNG], 14);
+
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+        maxZoom: 19
+      }).addTo(map);
+
+      var userMarker = null;
+      var shopMarkers = [];
+
+      var btn      = document.getElementById('locate-btn');
+      var statusEl = document.getElementById('status-msg');
+      var listEl   = document.getElementById('results-list');
+      var noResEl  = document.getElementById('no-results');
+
+      function setStatus(msg) { statusEl.textContent = msg; }
+
+      function clearResults() {
+        listEl.innerHTML = '';
+        noResEl.style.display = 'none';
+        shopMarkers.forEach(function(m) { map.removeLayer(m); });
+        shopMarkers = [];
+      }
+
+      function haversineDistance(lat1, lng1, lat2, lng2) {
+        var R = 6371000; // metres
+        var phi1 = lat1 * Math.PI / 180;
+        var phi2 = lat2 * Math.PI / 180;
+        var dphi = (lat2 - lat1) * Math.PI / 180;
+        var dlam = (lng2 - lng1) * Math.PI / 180;
+        var a = Math.sin(dphi/2) * Math.sin(dphi/2) +
+                Math.cos(phi1) * Math.cos(phi2) *
+                Math.sin(dlam/2) * Math.sin(dlam/2);
+        return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+      }
+
+      function fmtDistance(m) {
+        return m < 1000 ? Math.round(m) + ' m' : (m / 1000).toFixed(1) + ' km';
+      }
+
+      function buildAddress(tags) {
+        var parts = [];
+        if (tags['addr:housenumber'] && tags['addr:street'])
+          parts.push(tags['addr:housenumber'] + ' ' + tags['addr:street']);
+        else if (tags['addr:street'])
+          parts.push(tags['addr:street']);
+        if (tags['addr:city']) parts.push(tags['addr:city']);
+        return parts.join(', ') || 'Address not listed';
+      }
+
+      function buildOpeningHtml(tags) {
+        var oh = tags['opening_hours'];
+        if (!oh) return '';
+        return '<span class="result-open">' + oh + '</span>';
+      }
+
+      function searchCoffee(lat, lng) {
+        var radius = document.getElementById('radius-select').value;
+        clearResults();
+        setStatus('Searching for coffee shops within ' + (radius >= 1000 ? radius/1000 + ' km' : radius + ' m') + '...');
+        btn.disabled = true;
+
+        // Overpass API query: cafes, coffee_shops, and places selling coffee
+        var query =
+          '[out:json][timeout:25];' +
+          '(' +
+            'node["amenity"="cafe"](around:' + radius + ',' + lat + ',' + lng + ');' +
+            'node["amenity"="coffee_shop"](around:' + radius + ',' + lat + ',' + lng + ');' +
+            'node["cuisine"="coffee_shop"](around:' + radius + ',' + lat + ',' + lng + ');' +
+            'way["amenity"="cafe"](around:' + radius + ',' + lat + ',' + lng + ');' +
+          ');' +
+          'out center body;';
+
+        var url = 'https://overpass-api.de/api/interpreter?data=' + encodeURIComponent(query);
+
+        fetch(url)
+          .then(function(res) {
+            if (!res.ok) throw new Error('Network response was not ok');
+            return res.json();
+          })
+          .then(function(data) {
+            btn.disabled = false;
+            var elements = data.elements || [];
+
+            // Deduplicate by name+lat/lng
+            var seen = {};
+            var shops = [];
+            elements.forEach(function(el) {
+              var elLat = el.lat || (el.center && el.center.lat);
+              var elLng = el.lon || (el.center && el.center.lon);
+              if (!elLat || !elLng) return;
+              var name = (el.tags && el.tags.name) || 'Unnamed Coffee Shop';
+              var key = name + '|' + elLat.toFixed(4) + '|' + elLng.toFixed(4);
+              if (seen[key]) return;
+              seen[key] = true;
+              shops.push({ name: name, lat: elLat, lng: elLng, tags: el.tags || {} });
+            });
+
+            // Sort by distance
+            shops.forEach(function(s) {
+              s.dist = haversineDistance(lat, lng, s.lat, s.lng);
+            });
+            shops.sort(function(a, b) { return a.dist - b.dist; });
+
+            if (shops.length === 0) {
+              noResEl.style.display = 'block';
+              setStatus('No coffee shops found nearby. Try a larger radius.');
+              return;
+            }
+
+            setStatus('Found ' + shops.length + ' coffee shop' + (shops.length !== 1 ? 's' : '') + ' nearby.');
+
+            var coffeeIcon = L.divIcon({
+              html: '<span style="font-size:22px;line-height:1;">&#9749;</span>',
+              className: '',
+              iconSize: [28, 28],
+              iconAnchor: [14, 14],
+              popupAnchor: [0, -14]
+            });
+
+            shops.forEach(function(shop, i) {
+              // Map marker
+              var marker = L.marker([shop.lat, shop.lng], { icon: coffeeIcon }).addTo(map);
+              var popupContent = '<strong>' + shop.name + '</strong><br>' +
+                fmtDistance(shop.dist) + ' away<br>' +
+                buildAddress(shop.tags);
+              if (shop.tags.phone)   popupContent += '<br>&#128222; ' + shop.tags.phone;
+              if (shop.tags.website) popupContent += '<br><a href="' + shop.tags.website + '" target="_blank">Website</a>';
+              marker.bindPopup(popupContent);
+              shopMarkers.push(marker);
+
+              // List item
+              var li = document.createElement('li');
+              var addr = buildAddress(shop.tags);
+              var openHtml = buildOpeningHtml(shop.tags);
+              li.innerHTML =
+                '<span class="result-icon">&#9749;</span>' +
+                '<div class="result-info">' +
+                  '<span class="result-name">' + shop.name + '</span>' +
+                  '<span class="result-distance">' + fmtDistance(shop.dist) + '</span>' +
+                  '<div class="result-address">' + addr + '</div>' +
+                  (shop.tags.phone ? '<div class="result-address">&#128222; ' + shop.tags.phone + '</div>' : '') +
+                  (shop.tags.website ? '<div class="result-address"><a href="' + shop.tags.website + '" target="_blank">Website</a></div>' : '') +
+                  (openHtml ? '<div>' + openHtml + '</div>' : '') +
+                '</div>';
+
+              // Click list item → open map popup
+              li.style.cursor = 'pointer';
+              (function(m, s) {
+                li.addEventListener('click', function() {
+                  map.setView([s.lat, s.lng], 17);
+                  m.openPopup();
+                });
+              })(marker, shop);
+
+              listEl.appendChild(li);
+            });
+
+            // Fit map to show all results
+            var group = L.featureGroup(shopMarkers.concat(userMarker ? [userMarker] : []));
+            map.fitBounds(group.getBounds().pad(0.15));
+          })
+          .catch(function(err) {
+            btn.disabled = false;
+            setStatus('Error fetching results. Please try again.');
+            console.error(err);
+          });
+      }
+
+      btn.addEventListener('click', function() {
+        if (!navigator.geolocation) {
+          setStatus('Geolocation is not supported by your browser. Showing Manchester city centre.');
+          if (!userMarker) {
+            userMarker = L.marker([MANCHESTER_LAT, MANCHESTER_LNG])
+              .addTo(map)
+              .bindPopup('Manchester City Centre')
+              .openPopup();
+          }
+          map.setView([MANCHESTER_LAT, MANCHESTER_LNG], 14);
+          searchCoffee(MANCHESTER_LAT, MANCHESTER_LNG);
+          return;
+        }
+
+        setStatus('Getting your location...');
+        btn.disabled = true;
+
+        navigator.geolocation.getCurrentPosition(
+          function(pos) {
+            var lat = pos.coords.latitude;
+            var lng = pos.coords.longitude;
+
+            if (userMarker) map.removeLayer(userMarker);
+            userMarker = L.marker([lat, lng], {
+              icon: L.divIcon({
+                html: '<span style="font-size:22px;line-height:1;">&#128205;</span>',
+                className: '',
+                iconSize: [28, 28],
+                iconAnchor: [14, 28]
+              })
+            }).addTo(map).bindPopup('You are here').openPopup();
+
+            map.setView([lat, lng], 15);
+            searchCoffee(lat, lng);
+          },
+          function(err) {
+            btn.disabled = false;
+            var msg = 'Location access denied. Showing Manchester city centre instead.';
+            if (err.code === err.POSITION_UNAVAILABLE) msg = 'Location unavailable. Showing Manchester city centre instead.';
+            if (err.code === err.TIMEOUT)              msg = 'Location request timed out. Showing Manchester city centre instead.';
+            setStatus(msg);
+
+            if (!userMarker) {
+              userMarker = L.marker([MANCHESTER_LAT, MANCHESTER_LNG])
+                .addTo(map)
+                .bindPopup('Manchester City Centre')
+                .openPopup();
+            }
+            map.setView([MANCHESTER_LAT, MANCHESTER_LNG], 14);
+            searchCoffee(MANCHESTER_LAT, MANCHESTER_LNG);
+          },
+          { timeout: 10000 }
+        );
+      });
+    </script>
+  </body>
+</html>
